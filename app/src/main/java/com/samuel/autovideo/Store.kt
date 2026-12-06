@@ -46,7 +46,14 @@ data class Post(
     val ytVideoId: String = "",
     val ytError: String = "",
     val ytProgress: Int = 0,
-    val ttDone: Boolean = false
+    val ttDone: Boolean = false,
+    val hook: Boolean = false,       // el creador confirmó que tiene gancho en los primeros 2 s
+    val subs: Boolean = false,       // tiene subtítulos o texto en pantalla
+    val score: Int = -1,             // índice de preparación (0 a 100) al programarlo
+    val ttViews: Long = -1,          // vistas en TikTok anotadas a mano
+    val ytViews: Long = -1,
+    val ytLikes: Long = -1,
+    val ytComments: Long = -1
 ) {
     val wantsTikTok get() = Net.TIKTOK in nets
     val wantsYouTube get() = Net.SHORTS in nets || Net.YOUTUBE in nets
@@ -60,6 +67,8 @@ data class Post(
         put("caption", caption); put("hashtags", hashtags); put("atMillis", atMillis)
         put("nets", JSONArray(nets.toList())); put("ytStatus", ytStatus); put("ytVideoId", ytVideoId)
         put("ytError", ytError); put("ytProgress", ytProgress); put("ttDone", ttDone)
+        put("hook", hook); put("subs", subs); put("score", score); put("ttViews", ttViews)
+        put("ytViews", ytViews); put("ytLikes", ytLikes); put("ytComments", ytComments)
     }
 
     companion object {
@@ -71,7 +80,10 @@ data class Post(
                 title = o.optString("title"), caption = o.optString("caption"), hashtags = o.optString("hashtags"),
                 atMillis = o.optLong("atMillis"), nets = n, ytStatus = o.optString("ytStatus"),
                 ytVideoId = o.optString("ytVideoId"), ytError = o.optString("ytError"),
-                ytProgress = o.optInt("ytProgress"), ttDone = o.optBoolean("ttDone")
+                ytProgress = o.optInt("ytProgress"), ttDone = o.optBoolean("ttDone"),
+                hook = o.optBoolean("hook"), subs = o.optBoolean("subs"), score = o.optInt("score", -1),
+                ttViews = o.optLong("ttViews", -1), ytViews = o.optLong("ytViews", -1),
+                ytLikes = o.optLong("ytLikes", -1), ytComments = o.optLong("ytComments", -1)
             )
         }
     }
@@ -160,5 +172,33 @@ object Fmt {
             m > 0 -> "en $m min $s s"
             else -> "en $s s"
         }
+    }
+}
+
+/** Perfil de la marca personal del creador (se usa para horas, hashtags y metas). */
+data class Brand(
+    val name: String,
+    val niche: String,        // clave de Brain.NICHES
+    val audience: String,     // zona horaria de la audiencia, ej. America/Bogota
+    val weeklyGoal: Int,      // videos por semana
+    val brandTag: String,     // ej. #sxmmfinanzas
+    val pillars: String
+) {
+    companion object {
+        fun load(ctx: Context) = Brand(
+            name = Store.str(ctx, "b_name"),
+            niche = Store.str(ctx, "b_niche").ifEmpty { "finanzas" },
+            audience = Store.str(ctx, "b_aud").ifEmpty { "America/Bogota" },
+            weeklyGoal = Store.str(ctx, "b_goal").toIntOrNull() ?: 4,
+            brandTag = Store.str(ctx, "b_tag"),
+            pillars = Store.str(ctx, "b_pillars")
+        )
+
+        fun isSet(ctx: Context) = Store.str(ctx, "b_name").isNotEmpty()
+    }
+
+    fun save(ctx: Context) {
+        Store.setStr(ctx, "b_name", name); Store.setStr(ctx, "b_niche", niche); Store.setStr(ctx, "b_aud", audience)
+        Store.setStr(ctx, "b_goal", weeklyGoal.toString()); Store.setStr(ctx, "b_tag", brandTag); Store.setStr(ctx, "b_pillars", pillars)
     }
 }

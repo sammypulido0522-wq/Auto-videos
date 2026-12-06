@@ -11,8 +11,8 @@ android {
         applicationId = "com.samuel.autovideo"
         minSdk = 26          // Android 8.0 o más nuevo
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
 
     // Llave de firma fija: cada versión nueva se instala encima de la anterior.

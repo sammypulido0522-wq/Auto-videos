@@ -50,11 +50,18 @@ class EditorActivity : Activity() {
     private lateinit var timeBtn: TextView
     private lateinit var seconds: NumberPicker
     private lateinit var summary: TextView
+    private lateinit var cbHook: CheckBox
+    private lateinit var cbSubs: CheckBox
+    private lateinit var reviewBox: LinearLayout
+    private var brand: Brand? = null
+    private var info: Brain.VideoInfo? = null
+    private var lastScore = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getIntExtra(Scheduler.EXTRA_ID, -1)
         editing = if (id >= 0) Store.get(this, id) else null
+        brand = Brand.load(this)
         val z = ZoneId.systemDefault()
         editing?.let { p ->
             videoUri = p.uri
@@ -97,8 +104,6 @@ class EditorActivity : Activity() {
         cbTikTok = check("TikTok · te aviso a la hora exacta y se abre listo para publicar", Net.TIKTOK in nets)
         cbShorts = check("YouTube Shorts · se programa en YouTube (sale solo)", Net.SHORTS in nets)
         cbYoutube = check("YouTube (video largo) · se programa en YouTube (sale solo)", Net.YOUTUBE in nets)
-        cbShorts.setOnCheckedChangeListener { _, on -> if (on) cbYoutube.isChecked = false }
-        cbYoutube.setOnCheckedChangeListener { _, on -> if (on) cbShorts.isChecked = false }
         c2.addView(cbTikTok); c2.addView(cbShorts); c2.addView(cbYoutube)
         c2.addView(label("Shorts: video vertical de hasta 3 minutos.", 12f, Colors.MUTED), lp(top = dp(4)))
         col.addView(c2, lp(top = dp(12)))
@@ -110,6 +115,8 @@ class EditorActivity : Activity() {
         caption = field("Descripción", editing?.caption ?: "", true)
         tags = field("Hashtags, ej: #finanzas #dinero #parati", editing?.hashtags ?: "", false)
         c3.addView(title); c3.addView(caption); c3.addView(tags)
+        c3.addView(pill("#️⃣  Generar hashtags automáticos", filled = false, color = Colors.ACCENT2) { genTags() }, lp(top = dp(8)))
+        c3.addView(label("Tip: termina la descripción con una pregunta para que comenten.", 12f, Colors.MUTED), lp(top = dp(4)))
         col.addView(c3, lp(top = dp(12)))
 
         // 4. Fecha y hora
@@ -117,6 +124,7 @@ class EditorActivity : Activity() {
         c4.addView(label("4. Día y hora exacta", 16f, Colors.ACCENT, true))
         dateBtn = pickerButton { pickDate() }
         timeBtn = pickerButton { pickTime() }
+        c4.addView(pill("✨  Sugerir mejor hora", filled = false, color = Colors.ACCENT2) { suggestTime() }, lp(top = dp(8)))
         c4.addView(dateBtn, lp(top = dp(8)))
         c4.addView(timeBtn, lp(top = dp(8)))
         val secRow = row()
@@ -132,10 +140,89 @@ class EditorActivity : Activity() {
         c4.addView(summary, lp(top = dp(8)))
         col.addView(c4, lp(top = dp(12)))
 
+        // 5. Revisión antes de publicar
+        val c5 = card()
+        c5.addView(label("5. Revisión antes de publicar", 16f, Colors.ACCENT, true))
+        c5.addView(label("No predice si será viral (nadie puede): revisa lo que TikTok y YouTube dicen premiar.", 12f, Colors.MUTED))
+        cbHook = check("Mi video engancha en los primeros 2 segundos (cifra, pregunta o promesa)", editing?.hook ?: false)
+        cbSubs = check("Tiene subtítulos o texto en pantalla", editing?.subs ?: false)
+        c5.addView(cbHook); c5.addView(cbSubs)
+        reviewBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c5.addView(reviewBox, lp(top = dp(8)))
+        col.addView(c5, lp(top = dp(12)))
+        listOf(cbHook, cbSubs, cbTikTok, cbShorts, cbYoutube).forEach { it.setOnCheckedChangeListener { b, on ->
+            if (b == cbShorts && on) cbYoutube.isChecked = false
+            if (b == cbYoutube && on) cbShorts.isChecked = false
+            renderReview()
+        } }
+        val watcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: android.text.Editable?) { renderReview() }
+        }
+        listOf(title, caption, tags).forEach { it.addTextChangedListener(watcher) }
+
         col.addView(pill(if (editing == null) "Programar" else "Guardar cambios") { save() }.apply { minHeight = dp(58) }, lp(top = dp(18)))
         col.addView(pill("Cancelar", filled = false, color = Colors.MUTED) { finish() }, lp(top = dp(10)))
         setContentView(scroll)
         updateSummary()
+    }
+
+    private fun currentNets(): Set<String> {
+        val nets = mutableSetOf<String>()
+        if (cbTikTok.isChecked) nets += Net.TIKTOK
+        if (cbShorts.isChecked) nets += Net.SHORTS
+        if (cbYoutube.isChecked) nets += Net.YOUTUBE
+        return nets
+    }
+
+    private fun genTags() {
+        val b = brand ?: Brand.load(this)
+        val list = Brain.hashtags(b, title.text.toString(), caption.text.toString())
+        tags.setText(list.joinToString(" "))
+        val n = Brain.NICHES[b.niche]?.name ?: "tu tema"
+        Toast.makeText(this,
+            if (Brand.isSet(this)) "Hashtags para $n: tema + subtema + público + tu marca (máx. 5 para TikTok)."
+            else "Hashtags listos. Configura «Mi marca» para que salgan de tu tema exacto.",
+            Toast.LENGTH_LONG).show()
+    }
+
+    private fun suggestTime() {
+        val nets = currentNets().ifEmpty { setOf(Net.TIKTOK) }
+        val b = brand ?: Brand.load(this)
+        val slots = Brain.nextSlots(nets, b.audience)
+        if (slots.isEmpty()) return
+        val names = slots.map { (if (it.top) "⭐ " else "") + Fmt.dateTime(it.millis).replace(":00 ", " ") }.toTypedArray()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Mejores horas para ${Net.name(Brain.mainNet(nets))}")
+            .setItems(names) { _, i ->
+                val z = java.time.Instant.ofEpochMilli(slots[i].millis).atZone(ZoneId.systemDefault())
+                date = z.toLocalDate(); hour = z.hour; minute = z.minute; second = 0
+                seconds.value = 0
+                updateSummary()
+                android.app.AlertDialog.Builder(this).setTitle("¿Por qué esta hora?")
+                    .setMessage(slots[i].why + "\n\nPúblico: " + Brain.audienceName(b.audience) +
+                        ".\n\nSon promedios de estudios grandes: prueba y mira qué te funciona a ti.")
+                    .setPositiveButton("Entendido", null).show()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun renderReview() {
+        if (!::reviewBox.isInitialized) return
+        val b = brand ?: Brand.load(this)
+        val items = Brain.review(info, currentNets(), title.text.toString(), caption.text.toString(), tags.text.toString(),
+            cbHook.isChecked, cbSubs.isChecked, atMillis(), b.audience)
+        val sc = Brain.score(items)
+        lastScore = sc
+        reviewBox.removeAllViews()
+        val color = when { sc >= 85 -> Colors.OK; sc >= 65 -> Colors.ACCENT2; sc >= 45 -> Colors.WARN; else -> Colors.DANGER }
+        reviewBox.addView(label("Índice de preparación: $sc/100", 22f, color, true))
+        reviewBox.addView(label(Brain.scoreLabel(sc), 14f, color))
+        items.sortedBy { it.ok }.forEach {
+            reviewBox.addView(label((if (it.ok) "✅ " else "⚠️ ") + it.text, 13f, if (it.ok) Colors.TEXT else Colors.WARN), lp(top = dp(6)))
+        }
     }
 
     private fun check(text: String, on: Boolean) = CheckBox(this).apply {
@@ -169,6 +256,7 @@ class EditorActivity : Activity() {
         val h12 = if (hour % 12 == 0) 12 else hour % 12
         timeBtn.text = String.format("🕒  %d:%02d %s", h12, minute, if (hour < 12) "a. m." else "p. m.")
         val t = atMillis()
+        renderReview()
         summary.text = if (t <= System.currentTimeMillis()) "⚠️ Esa hora ya pasó. Elige una más adelante."
         else "Saldrá el ${Fmt.dateTime(t)} (${Fmt.inHowLong(t)})"
     }
@@ -231,9 +319,16 @@ class EditorActivity : Activity() {
             return
         }
         videoName.text = "🎞️ $fileName"
+        val uri = videoUri
         Thread {
-            val b = Video.thumbnail(this, videoUri)
-            runOnUiThread { thumb.setImageBitmap(b) }
+            val b = Video.thumbnail(this, uri)
+            val i = Brain.videoInfo(this, uri)
+            runOnUiThread {
+                thumb.setImageBitmap(b)
+                info = i
+                if (i != null) videoName.text = "🎞️ $fileName · ${i.durationSec} s · ${i.width}×${i.height}"
+                renderReview()
+            }
         }.start()
     }
 
@@ -247,6 +342,8 @@ class EditorActivity : Activity() {
             videoUri.isEmpty() -> return toast("Primero elige el video.")
             nets.isEmpty() -> return toast("Elige al menos una red: TikTok o YouTube.")
             t <= System.currentTimeMillis() -> return toast("Esa hora ya pasó. Elige una más adelante.")
+            Net.TIKTOK in nets && Brain.countTags(tags.text.toString() + " " + caption.text.toString()) > 5 ->
+                return toast("TikTok permite máximo 5 hashtags. Quita algunos.")
         }
         val old = editing
         val wantsYt = Net.SHORTS in nets || Net.YOUTUBE in nets
@@ -280,7 +377,10 @@ class EditorActivity : Activity() {
             title = title.text.toString().trim(), caption = caption.text.toString().trim(), hashtags = tags.text.toString().trim(),
             atMillis = t, nets = nets, ytStatus = ytStatus,
             ytVideoId = if (keepYt || ytStatus == Yts.SCHEDULED) old?.ytVideoId.orEmpty() else "",
-            ttDone = if (old != null && old.atMillis == t) old.ttDone else false
+            ttDone = if (old != null && old.atMillis == t) old.ttDone else false,
+            hook = cbHook.isChecked, subs = cbSubs.isChecked, score = lastScore,
+            ttViews = old?.ttViews ?: -1, ytViews = old?.ytViews ?: -1,
+            ytLikes = old?.ytLikes ?: -1, ytComments = old?.ytComments ?: -1
         )
         Store.upsert(this, p)
         Scheduler.schedule(this, p)

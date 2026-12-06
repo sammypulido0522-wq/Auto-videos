@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,16 +57,59 @@ object Yt {
     fun onResult(act: Activity, resultCode: Int, data: Intent?) {
         val cb = pending ?: return
         pending = null
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            cb(null, "Cancelaste el inicio de sesión.")
-            return
+        // Aunque Google devuelva "cancelado", a veces trae dentro el error real: se lee siempre.
+        if (data != null) {
+            try {
+                val r = Identity.getAuthorizationClient(act).getAuthorizationResultFromIntent(data)
+                if (r.accessToken != null) {
+                    cb(r.accessToken, null)
+                    return
+                }
+            } catch (e: ApiException) {
+                cb(null, explainCode(e.statusCode, e.message))
+                return
+            } catch (e: Exception) {
+                cb(null, explain(e.message))
+                return
+            }
         }
-        try {
-            val r = Identity.getAuthorizationClient(act).getAuthorizationResultFromIntent(data)
-            cb(r.accessToken, if (r.accessToken == null) "Google no entregó el permiso." else null)
-        } catch (e: Exception) {
-            cb(null, explain(e.message))
+        cb(null, if (resultCode == Activity.RESULT_OK) "Google no entregó el permiso." else NOT_CONFIGURED)
+    }
+
+    const val NOT_CONFIGURED =
+        "Google cerró sin dar el permiso. Casi siempre pasa por una de estas 3 cosas:\n\n" +
+            "1. Falta el cliente Android en Google Cloud (paquete com.samuel.autovideo y la huella SHA-1 de la app).\n" +
+            "2. La app está en modo «Prueba» y tu Gmail no está en «Usuarios de prueba». Para que cualquier cliente pueda conectarse, pon la app en «Producción».\n" +
+            "3. No habilitaste «YouTube Data API v3» en ese proyecto.\n\n" +
+            "Toca «Guía de Google Cloud» en la app para ver los pasos."
+
+    private fun explainCode(code: Int, msg: String?): String = when (code) {
+        10 -> "Error de configuración (10): el cliente Android de Google Cloud no coincide. Revisa que el paquete sea com.samuel.autovideo y la SHA-1 sea la de la guía."
+        12501, 16 -> NOT_CONFIGURED
+        7 -> "Sin internet. Revisa tu conexión."
+        else -> "Error de Google ($code): ${msg.orEmpty()}"
+    }
+
+    /** Vistas, likes y comentarios de los videos subidos (cuesta 1 unidad de cuota por cada 50 videos). */
+    fun stats(token: String, ids: List<String>): Map<String, Triple<Long, Long, Long>> {
+        val out = HashMap<String, Triple<Long, Long, Long>>()
+        ids.chunked(50).forEach { chunk ->
+            val c = URL("https://www.googleapis.com/youtube/v3/videos?part=statistics&id=" + chunk.joinToString(","))
+                .openConnection() as HttpURLConnection
+            c.setRequestProperty("Authorization", "Bearer $token")
+            c.connectTimeout = 20_000
+            c.readTimeout = 20_000
+            val code = c.responseCode
+            val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+            if (code !in 200..299) throw IOException(apiError(code, body))
+            val items = JSONObject(body).optJSONArray("items") ?: JSONArray()
+            for (i in 0 until items.length()) {
+                val it = items.getJSONObject(i)
+                val st = it.optJSONObject("statistics") ?: continue
+                out[it.getString("id")] = Triple(st.optLong("viewCount"), st.optLong("likeCount"), st.optLong("commentCount"))
+            }
         }
+        return out
     }
 
     private fun explain(msg: String?): String {
@@ -73,7 +117,7 @@ object Yt {
         return when {
             m.contains("10:") || m.contains("DEVELOPER_ERROR") ->
                 "Falta configurar Google Cloud (ID de cliente Android con el SHA-1 de la app). Mira la guía."
-            m.contains("16:") -> "Cancelaste el inicio de sesión."
+            m.contains("16:") || m.contains("12501") -> NOT_CONFIGURED
             m.contains("7:") -> "Sin internet. Revisa tu conexión."
             else -> "Error de Google: $m"
         }

@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private lateinit var calBox: LinearLayout
     private lateinit var dayBox: LinearLayout
     private lateinit var checksBox: LinearLayout
+    private lateinit var brandBox: LinearLayout
+    private lateinit var progBox: LinearLayout
 
     private val tick = object : Runnable {
         override fun run() {
@@ -60,11 +62,17 @@ class MainActivity : Activity() {
         }
         col.addView(label("AUTO VIDEO", 30f, Colors.ACCENT, true))
         col.addView(label("Programa tus videos de TikTok y YouTube al segundo.", 14f, Colors.MUTED))
-        nextBox = card(); col.addView(nextBox, lp(top = dp(14)))
+        brandBox = card(); col.addView(brandBox, lp(top = dp(14)))
+        nextBox = card(); col.addView(nextBox, lp(top = dp(12)))
         connBox = card(); col.addView(connBox, lp(top = dp(12)))
         calBox = card(); col.addView(calBox, lp(top = dp(12)))
         dayBox = card(); col.addView(dayBox, lp(top = dp(12)))
         col.addView(pill("+  Programar video", color = Colors.ACCENT) { openEditor(null) }.apply { minHeight = dp(58) }, lp(top = dp(16)))
+        progBox = card(); col.addView(progBox, lp(top = dp(16)))
+        val tips = card()
+        tips.addView(label("¿Qué hace que un video crezca?", 16f, Colors.WHITE, true))
+        tips.addView(label(Brain.VIRAL_TIPS.joinToString("\n"), 14f, Colors.MUTED), lp(top = dp(6)))
+        col.addView(tips, lp(top = dp(12)))
         checksBox = card(); col.addView(checksBox, lp(top = dp(16)))
         val how = card()
         how.addView(label("Cómo funciona", 16f, Colors.WHITE, true))
@@ -102,7 +110,117 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        renderNext(); renderConn(); renderCalendar(); renderDay(); renderChecks()
+        renderBrand(); renderNext(); renderConn(); renderCalendar(); renderDay(); renderProgress(); renderChecks()
+    }
+
+    // ---------- Mi marca ----------
+    private fun renderBrand() {
+        brandBox.removeAllViews()
+        if (!Brand.isSet(this)) {
+            brandBox.addView(label("👤 Configura tu marca", 16f, Colors.WHITE, true))
+            brandBox.addView(label("Dime de qué es tu contenido y dónde está tu público, y te recomiendo horas y hashtags.", 14f, Colors.MUTED), lp(top = dp(4)))
+            brandBox.addView(pill("Configurar mi marca") { startActivity(Intent(this, BrandActivity::class.java)) }, lp(top = dp(8)))
+            return
+        }
+        val b = Brand.load(this)
+        val r = row()
+        val txt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        txt.addView(label("👤 " + b.name, 17f, Colors.WHITE, true))
+        txt.addView(label((Brain.NICHES[b.niche]?.name ?: b.niche) + " · público: " + Brain.audienceName(b.audience), 13f, Colors.MUTED))
+        r.addView(txt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        r.addView(pill("Editar", filled = false) { startActivity(Intent(this, BrandActivity::class.java)) })
+        brandBox.addView(r)
+    }
+
+    // ---------- Contador ----------
+    private fun renderProgress() {
+        progBox.removeAllViews()
+        val b = Brand.load(this)
+        val pr = Brain.progress(this, b)
+        progBox.addView(label("📊 Mi contador", 16f, Colors.WHITE, true))
+        progBox.addView(label("Esta semana: ${pr.weekCount} de ${pr.goal} videos", 15f, if (pr.weekCount >= pr.goal) Colors.OK else Colors.TEXT, true), lp(top = dp(8)))
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = pr.goal; progress = pr.weekCount.coerceAtMost(pr.goal)
+            progressTintList = android.content.res.ColorStateList.valueOf(Colors.ACCENT)
+        }
+        progBox.addView(bar, lp(top = dp(4)))
+        val lines = mutableListOf(
+            "🔥 Racha: ${pr.streak} semana(s) cumpliendo la meta",
+            "🎵 Publicados en TikTok: ${pr.ttDone}   ▶️ En YouTube: ${pr.ytDone}",
+            "🗂️ Total programados: ${pr.total}"
+        )
+        if (pr.ytViews > 0) lines += "👀 Vistas en YouTube (videos de la app): ${pr.ytViews}"
+        if (pr.avgScore >= 0) lines += "✅ Índice de preparación promedio: ${pr.avgScore}/100"
+        pr.best?.let { lines += "🏆 Mejor video: «${it.title.ifBlank { it.fileName }}» (${maxOf(it.ytViews, it.ttViews)} vistas)" }
+        progBox.addView(label(lines.joinToString("\n"), 14f, Colors.MUTED), lp(top = dp(6)))
+        if (Store.posts(this).any { it.ytVideoId.isNotEmpty() }) {
+            progBox.addView(pill("Actualizar vistas de YouTube", filled = false, color = Colors.YT) { refreshStats() }, lp(top = dp(8)))
+        }
+        progBox.addView(label("Anota las vistas de TikTok tocando cada video (TikTok no deja leerlas sin su aprobación).", 12f, Colors.MUTED), lp(top = dp(6)))
+    }
+
+    private fun refreshStats() {
+        val ids = Store.posts(this).mapNotNull { it.ytVideoId.ifEmpty { null } }
+        if (ids.isEmpty()) return
+        val go = { tok: String ->
+            Thread {
+                val res = try { Result.success(Yt.stats(tok, ids)) } catch (e: Exception) { Result.failure(e) }
+                runOnUiThread {
+                    res.onSuccess { map ->
+                        Store.posts(this).forEach { p ->
+                            map[p.ytVideoId]?.let { (v, l, c) -> Store.update(this, p.id) { it.copy(ytViews = v, ytLikes = l, ytComments = c) } }
+                        }
+                        toast("Vistas actualizadas ✅")
+                        render()
+                    }.onFailure { toast(it.message ?: "No se pudo leer YouTube") }
+                }
+            }.start()
+        }
+        val t = token
+        if (t != null) go(t) else Yt.authorize(this) { tok, err ->
+            if (tok != null) { token = tok; go(tok) } else toast(err ?: "Error")
+        }
+    }
+
+    private fun askTikTokViews(p: Post) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "Ej.: 1500"
+            if (p.ttViews >= 0) setText(p.ttViews.toString())
+            setTextColor(Colors.TEXT)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Vistas en TikTok")
+            .setMessage("Mira las vistas de este video en TikTok (mejor a las 48 horas) y escríbelas aquí.")
+            .setView(input)
+            .setPositiveButton("Guardar") { _, _ ->
+                val v = input.text.toString().toLongOrNull() ?: return@setPositiveButton
+                Store.update(this, p.id) { it.copy(ttViews = v) }
+                render()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showGuide() {
+        val sha = "1B:B3:17:3B:41:C6:69:58:64:D2:D8:A8:EF:24:40:FB:5A:87:26:82"
+        AlertDialog.Builder(this)
+            .setTitle("Guía de Google Cloud")
+            .setMessage(
+                "Se hace una sola vez (gratis):\n\n" +
+                    "1. Entra a console.cloud.google.com y crea el proyecto «Auto Video».\n" +
+                    "2. Busca «YouTube Data API v3» y toca Habilitar.\n" +
+                    "3. Google Auth Platform → Comenzar: nombre Auto Video, tu correo, público Externo.\n" +
+                    "4. Clientes → Crear cliente → Android:\n   paquete: $packageName\n   SHA-1: $sha\n" +
+                    "5. Público → Usuarios de prueba: agrega tu Gmail. Para que CUALQUIER cliente pueda conectarse, toca «Publicar app» (pasa a Producción).\n" +
+                    "6. Vuelve aquí y toca Conectar.\n\n" +
+                    "En Producción sin verificar, Google muestra «Google no verificó esta app» (se sigue con Configuración avanzada) y permite hasta 100 cuentas. " +
+                    "Para vender sin límite: verificación de Google y auditoría de YouTube (para que los videos no queden privados)."
+            )
+            .setPositiveButton("Copiar SHA-1") { _, _ -> Video.copy(this, sha); toast("SHA-1 copiada") }
+            .setNeutralButton("Abrir Google Cloud") { _, _ -> open(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.cloud.google.com/"))) }
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
     // ---------- Próxima publicación ----------
@@ -147,12 +265,16 @@ class MainActivity : Activity() {
             else linkTikTok()
         })
         connBox.addView(tt, lp(top = dp(8)))
+        if (ch.isEmpty()) connBox.addView(pill("Guía de Google Cloud (para conectar YouTube)", filled = false, color = Colors.MUTED) { showGuide() }, lp(top = dp(10)))
     }
 
     private fun connectYouTube() {
         Yt.authorize(this) { tok, err ->
             if (tok == null) {
-                AlertDialog.Builder(this).setTitle("No se pudo conectar YouTube").setMessage(err ?: "Error").setPositiveButton("Entendido", null).show()
+                AlertDialog.Builder(this).setTitle("No se pudo conectar YouTube").setMessage(err ?: "Error")
+                    .setPositiveButton("Entendido", null)
+                    .setNeutralButton("Ver guía") { _, _ -> showGuide() }
+                    .show()
                 return@authorize
             }
             token = tok
@@ -318,6 +440,12 @@ class MainActivity : Activity() {
                 setOnClickListener { postMenu(p) }
             }
             item.addView(label(Fmt.time(p.atMillis) + "  ·  " + p.title.ifBlank { p.fileName }, 15f, Colors.WHITE, true))
+            val extra = buildList {
+                if (p.score >= 0) add("Preparación ${p.score}/100")
+                if (p.ytViews >= 0) add("YouTube ${p.ytViews} vistas · ${p.ytLikes} ❤")
+                if (p.ttViews >= 0) add("TikTok ${p.ttViews} vistas")
+            }
+            if (extra.isNotEmpty()) item.addView(label(extra.joinToString("  ·  "), 12f, Colors.MUTED), lp(top = dp(2)))
             if (p.wantsTikTok) {
                 item.addView(label("🎵 TikTok: " + when {
                     p.ttDone -> "publicado ✅"
@@ -354,6 +482,7 @@ class MainActivity : Activity() {
         if (p.ytVideoId.isNotEmpty()) opts += "Ver en YouTube" to {
             open(Intent(Intent.ACTION_VIEW, Uri.parse("https://youtu.be/${p.ytVideoId}")))
         }
+        if (p.wantsTikTok && p.atMillis <= System.currentTimeMillis()) opts += "Anotar vistas de TikTok" to { askTikTokViews(p) }
         opts += "Editar" to { openEditor(p) }
         opts += "Borrar" to { confirmDelete(p) }
         AlertDialog.Builder(this)
