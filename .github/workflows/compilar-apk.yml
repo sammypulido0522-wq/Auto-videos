@@ -20,12 +20,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Compilar la app
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew assembleDebug --no-daemon 2>&1 | tee build.log
+          # Si el servidor de librerías está saturado (error 429), espera y vuelve a intentar.
+          for i in 1 2 3; do
+            ./gradlew assembleDebug --no-daemon 2>&1 | tee build.log && break
+            grep -q "429" build.log || exit 1
+            [ $i = 3 ] && exit 1
+            echo "Servidor saturado, reintento en 60 s"; sleep 60
+          done
 
       # Si falla, guarda el error en la rama "registro-errores" para poder revisarlo.
       - name: Guardar el error para revisarlo
